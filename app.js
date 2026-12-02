@@ -560,10 +560,11 @@
     return Math.max(0, months);
   }
 
-  function practiceSpanLabel(entries) {
-    if (entries.length === 0) return "기록 없음";
-    var dates = entries.map(function (e) { return e.date; }).sort();
-    var first = new Date(dates[0] + "T00:00:00");
+  // 실제로 수영을 시작한 날짜 — 기록 개수와 무관하게 이 날짜를 기준으로 "시작!" 기간을 계산한다
+  var SWIM_START_DATE = "2025-06-28";
+
+  function practiceSpanLabel() {
+    var first = new Date(SWIM_START_DATE + "T00:00:00");
     var now = new Date();
     var months = monthsBetween(first, now);
     if (months < 1) return "1개월 미만";
@@ -707,8 +708,8 @@
           el("div", { class: "stat-label" }, ["전체 기록"])
         ]),
         el("div", { class: "stat" }, [
-          el("div", { class: "stat-value" }, [practiceSpanLabel(entries)]),
-          el("div", { class: "stat-label" }, ["연습 기간"])
+          el("div", { class: "stat-value" }, [practiceSpanLabel()]),
+          el("div", { class: "stat-label" }, ["시작!"])
         ])
       ])
     ]);
@@ -1589,6 +1590,8 @@
     buildExportText: buildExportText,
     exportFileBaseName: exportFileBaseName,
     exportToExcel: exportToExcel,
-    exportToText: exportToText
+    exportToText: exportToText,
+    practiceSpanLabel: practiceSpanLabel,
+    SWIM_START_DATE: SWIM_START_DATE
   };
 })();
