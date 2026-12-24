@@ -795,7 +795,7 @@
   // 내보내기 (엑셀 / 텍스트) — 기록을 정리해서 파일로 저장
   // ---------------------------------------------------------------------
 
-  // 화면 목록은 최신순(내림차순)이지만, 내보내는 파일은 일기처럼 날짜순으로 읽히도록 오름차순 정렬
+  // 화면 목록은 최신순(내림차순)이지만, 텍스트 내보내기는 일기처럼 날짜순으로 읽히도록 오름차순 정렬
   function sortByDateAsc(list) {
     return list.slice().sort(function (a, b) {
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
@@ -827,16 +827,22 @@
     return "수영노트_" + d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
-  // 엑셀(.xlsx)과 텍스트(.txt) 내보내기가 공유하는 표 데이터 — 헤더 행 + 기록 행들의 2차원 배열
+  // 셀/문단 안 여러 줄 텍스트 끝에 남는 빈 줄 제거 — 엑셀 셀 맨 아래에 불필요한 빈 줄 공간이
+  // 남지 않도록(사용자 엑셀 서식 규칙)
+  function trimTrailingBlankLines(text) {
+    return (text || "").replace(/(\r?\n[ \t]*)+$/, "");
+  }
+
+  // 엑셀(.xlsx) 내보내기용 — 헤더 행 + 기록 행들의 2차원 배열. 화면 목록과 같은 최신순(내림차순)
   function buildExportRows(entries) {
-    var sorted = sortByDateAsc(entries || []);
+    var sorted = sortByDateDesc(entries || []);
     var header = ["날짜", "카테고리", "내용", "첨부", "작성일시"];
     var rows = sorted.map(function (e) {
       var cat = catById(e.category);
       return [
         e.date || "",
         cat ? cat.name : (e.category || ""),
-        e.text || "",
+        trimTrailingBlankLines(e.text || ""),
         attachmentExportSummary(e.attachments),
         fmtDateTime(e.createdAt)
       ];
@@ -884,23 +890,158 @@
     }
   }
 
+  // 브라우저에서 바이너리(엑셀 등)를 파일로 내려받게 만드는 공용 헬퍼
+  function downloadBinaryFile(filename, buffer, mimeType) {
+    try {
+      var blob = new Blob([buffer], { type: mimeType });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      return true;
+    } catch (e) {
+      window.alert("파일을 만드는 데 실패했습니다.");
+      return false;
+    }
+  }
+
+  // 엑셀 "내용" 열 너비(문자 수 기준) — 줄바꿈 적용 시 행 높이 계산과 열 너비를 맞춰야 함
+  var EXCEL_CONTENT_COL_CHARS = 50;
+  // 엑셀에서 한 줄에 해당하는 기본 행 높이(포인트)
+  var EXCEL_ROW_LINE_PT = 15;
+  // 사용자 엑셀 서식 규칙 — 여백(상하좌우) 1.5cm
+  var EXCEL_MARGIN_IN = 1.5 / 2.54;
+
+  // 셀 안 텍스트가 실제로 몇 줄을 차지할지 근사 계산 — 줄바꿈(\n)뿐 아니라 열 너비를
+  // 넘어가서 자동으로 줄바뀜되는 분량까지 포함해야 행 높이가 내용에 꼭 맞게 된다.
+  function estimateWrappedLineCount(text, charsPerLine) {
+    var trimmed = trimTrailingBlankLines(text || "");
+    var paragraphs = trimmed.length ? trimmed.split("\n") : [""];
+    var lines = 0;
+    paragraphs.forEach(function (p) {
+      lines += Math.max(1, Math.ceil((p.length || 1) / charsPerLine));
+    });
+    return { text: trimmed, lines: Math.max(1, lines) };
+  }
+
+  function applyExcelPageSetup(ws) {
+    ws.pageSetup = ws.pageSetup || {};
+    ws.pageSetup.margins = {
+      left: EXCEL_MARGIN_IN, right: EXCEL_MARGIN_IN,
+      top: EXCEL_MARGIN_IN, bottom: EXCEL_MARGIN_IN,
+      header: 0, footer: 0
+    };
+  }
+
+  // "통계" 화면에 보이는 것과 같은 집계를 엑셀 두 번째 시트용 표로 구성
+  // (전체 기록 수, 시작! 기간, 카테고리별 전체 기록 수, 최근 6개월 영법별 연습 횟수,
+  //  고칠점 · 개선된 점의 영법별 집계)
+  function buildStatsSheetRows(entries) {
+    var rows = [];
+    rows.push(["수영 노트 통계"]);
+    rows.push(["생성일", fmtDateTime(new Date().toISOString())]);
+    rows.push([]);
+    rows.push(["전체 기록 수", entries.length]);
+    rows.push(["시작!", practiceSpanLabel()]);
+    rows.push([]);
+
+    rows.push(["카테고리별 전체 기록 수"]);
+    rows.push(["카테고리", "기록 수"]);
+    var totalByCat = {};
+    CATEGORIES.forEach(function (c) { totalByCat[c.id] = 0; });
+    entries.forEach(function (e) {
+      if (totalByCat.hasOwnProperty(e.category)) totalByCat[e.category]++;
+    });
+    CATEGORIES.forEach(function (c) { rows.push([c.name, totalByCat[c.id]]); });
+    rows.push([]);
+
+    rows.push(["월별 연습 횟수 (최근 6개월, 영법별)"]);
+    var monthly = monthlyCategoryStats(entries, 6);
+    var monthHeader = ["월"].concat(CATEGORIES.map(function (c) { return c.name; })).concat(["합계"]);
+    rows.push(monthHeader);
+    monthly.months.forEach(function (m) {
+      var row = monthly.byMonth[m];
+      var line = [monthLabel(m)];
+      CATEGORIES.forEach(function (c) { line.push(row[c.id] || 0); });
+      line.push(row.total);
+      rows.push(line);
+    });
+    rows.push([]);
+
+    ["fix", "improved"].forEach(function (noteTypeId) {
+      var nt = noteTypeById(noteTypeId);
+      var stats = noteTypeCategoryStats(entries, noteTypeId);
+      rows.push([nt.name + " · 영법별 (키워드 자동 감지)"]);
+      rows.push(["카테고리", "건수"]);
+      CATEGORIES.forEach(function (c) { rows.push([c.name, stats.counts[c.id] || 0]); });
+      rows.push([]);
+    });
+
+    return rows;
+  }
+
   function exportToExcel() {
     var entries = loadEntries();
     if (!entries.length) {
       window.alert("내보낼 기록이 없습니다.");
       return;
     }
-    if (!window.XLSX) {
+    if (!window.ExcelJS) {
       window.alert("엑셀 내보내기 기능을 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 새로고침해서 다시 시도해주세요.");
       return;
     }
     try {
-      var aoa = buildExportRows(entries);
-      var ws = window.XLSX.utils.aoa_to_sheet(aoa);
-      ws["!cols"] = [{ wch: 12 }, { wch: 12 }, { wch: 50 }, { wch: 22 }, { wch: 20 }];
-      var wb = window.XLSX.utils.book_new();
-      window.XLSX.utils.book_append_sheet(wb, ws, "수영 노트");
-      window.XLSX.writeFile(wb, exportFileBaseName() + ".xlsx");
+      var wb = new window.ExcelJS.Workbook();
+
+      // 1) 수영 노트 — 최신순 정렬 + 줄바꿈이 화면처럼 그대로 보이도록 적용
+      var ws = wb.addWorksheet("수영 노트");
+      ws.columns = [
+        { header: "날짜", width: 12 },
+        { header: "카테고리", width: 12 },
+        { header: "내용", width: EXCEL_CONTENT_COL_CHARS },
+        { header: "첨부", width: 22 },
+        { header: "작성일시", width: 20 }
+      ];
+      ws.getRow(1).font = { bold: true };
+
+      var sorted = sortByDateDesc(entries); // 최신순
+      sorted.forEach(function (e) {
+        var cat = catById(e.category);
+        var est = estimateWrappedLineCount(e.text || "", EXCEL_CONTENT_COL_CHARS);
+        var row = ws.addRow([
+          e.date || "",
+          cat ? cat.name : (e.category || ""),
+          est.text,
+          attachmentExportSummary(e.attachments),
+          fmtDateTime(e.createdAt)
+        ]);
+        row.getCell(3).alignment = { wrapText: true, vertical: "top" };
+        row.height = Math.max(EXCEL_ROW_LINE_PT, est.lines * EXCEL_ROW_LINE_PT);
+      });
+      applyExcelPageSetup(ws);
+
+      // 2) 통계 — 통계 화면과 같은 집계를 별도 시트로
+      var statsWs = wb.addWorksheet("통계");
+      statsWs.columns = [{ width: 26 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }];
+      buildStatsSheetRows(entries).forEach(function (line) {
+        var row = statsWs.addRow(line);
+        if (line.length === 1 && line[0]) row.font = { bold: true };
+      });
+      applyExcelPageSetup(statsWs);
+
+      wb.xlsx.writeBuffer().then(function (buffer) {
+        downloadBinaryFile(
+          exportFileBaseName() + ".xlsx",
+          buffer,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+      }).catch(function () {
+        window.alert("엑셀 파일을 만드는 데 실패했습니다.");
+      });
     } catch (e) {
       window.alert("엑셀 파일을 만드는 데 실패했습니다.");
     }
@@ -1592,6 +1733,9 @@
     exportToExcel: exportToExcel,
     exportToText: exportToText,
     practiceSpanLabel: practiceSpanLabel,
-    SWIM_START_DATE: SWIM_START_DATE
+    SWIM_START_DATE: SWIM_START_DATE,
+    trimTrailingBlankLines: trimTrailingBlankLines,
+    estimateWrappedLineCount: estimateWrappedLineCount,
+    buildStatsSheetRows: buildStatsSheetRows
   };
 })();
